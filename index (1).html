@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kokina</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0a12; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+let W, H, dpr, S, base;
+let stems = [], sparks = [], snow = [];
+let start = performance.now();
+
+// renk paletleri
+const palettes = {
+  berry: ['#ff2a3d', '#e3132f', '#c40a24', '#ff4757'],
+  // [koyu, açık]
+  leaf: [['#0b3d26', '#1f8a4c'], ['#0f5132', '#2a9d5c'], ['#0a3320', '#17723f']],
+  gold: ['#fff3a0', '#ffd36e', '#c9962b', '#8a5a12']
+};
+
+// her seferinde aynı kokina çıksın diye sabit tohumlu rastgele
+function rng(seed) {
+  return function () {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const easeOut = t => 1 - Math.pow(1 - t, 3);
+const pop = t => {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  const c1 = 1.70158, c3 = c1 + 1;
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+};
+
+// kübik bezier: nokta
+function bez(p0, p1, p2, p3, t) {
+  const u = 1 - t;
+  return {
+    x: u*u*u*p0.x + 3*u*u*t*p1.x + 3*u*t*t*p2.x + t*t*t*p3.x,
+    y: u*u*u*p0.y + 3*u*u*t*p1.y + 3*u*t*t*p2.y + t*t*t*p3.y
+  };
+}
+// kübik bezier: yön açısı
+function bezAngle(p0, p1, p2, p3, t) {
+  const u = 1 - t;
+  const dx = 3*u*u*(p1.x - p0.x) + 6*u*t*(p2.x - p1.x) + 3*t*t*(p3.x - p2.x);
+  const dy = 3*u*u*(p1.y - p0.y) + 6*u*t*(p2.y - p1.y) + 3*t*t*(p3.y - p2.y);
+  return Math.atan2(dy, dx);
+}
+
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  W = window.innerWidth;
+  H = window.innerHeight;
+  cv.width = W * dpr;
+  cv.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  build();
+}
+
+// kokinayı kur: dallar, yapraklar, taneler
+function build() {
+  const r = rng(2027);
+  S = Math.min(W, H);
+  base = { x: W / 2, y: H * 0.58 };
+  stems = [];
+
+  const n = 11;
+  for (let i = 0; i < n; i++) {
+    const k = i / (n - 1) - 0.5;
+    const ang = -Math.PI / 2 + k * 2.3 + (r() - 0.5) * 0.15;
+    const len = S * (0.26 + r() * 0.14) * (1 - Math.abs(k) * 0.35);
+    const dir = { x: Math.cos(ang), y: Math.sin(ang) };
+    const nrm = { x: -dir.y, y: dir.x };
+    const bend = (r() - 0.5) * S * 0.08 + k * S * 0.05;
+
+    const p0 = { x: base.x, y: base.y };
+    const p1 = { x: base.x + dir.x*len*0.35 + nrm.x*bend*0.5, y: base.y + dir.y*len*0.35 + nrm.y*bend*0.5 };
+    const p2 = { x: base.x + dir.x*len*0.7 + nrm.x*bend, y: base.y + dir.y*len*0.7 + nrm.y*bend };
+    const p3 = { x: base.x + dir.x*len, y: base.y + dir.y*len };
+    const delay = Math.abs(k) * 0.5 + r() * 0.25;
+
+    // yapraklar
+    const leaves = [];
+    const lc = 5 + Math.floor(r() * 3);
+    for (let j = 0; j < lc; j++) {
+      const f = 0.22 + (j / lc) * 0.72 + r() * 0.05;
+      const side = j % 2 ? 1 : -1;
+      leaves.push({
+        pt: bez(p0, p1, p2, p3, f),
+        a: bezAngle(p0, p1, p2, p3, f) + side * (0.55 + r() * 0.35),
+        size: S * (0.05 + r() * 0.022) * (1.1 - f * 0.3),
+        f,
+        pal: palettes.leaf[Math.floor(r() * 3)]
+      });
+    }
+
+    // kırmızı taneler: uçta bir salkım, bazen ortada bir tane daha
+    const berries = [];
+    const clusters = [1];
+    if (r() > 0.4) clusters.push(0.55 + r() * 0.2);
+    clusters.forEach((cf, ci) => {
+      const c = bez(p0, p1, p2, p3, cf);
+      const m = ci === 0 ? 6 + Math.floor(r() * 4) : 3 + Math.floor(r() * 3);
+      for (let b = 0; b < m; b++) {
+        const ra = r() * Math.PI * 2;
+        const rd = Math.sqrt(r()) * S * 0.028;
+        berries.push({
+          x: c.x + Math.cos(ra) * rd,
+          y: c.y + Math.sin(ra) * rd,
+          r: S * (0.011 + r() * 0.006),
+          col: palettes.berry[Math.floor(r() * 4)],
+          t0: 1.9 + delay * 0.6 + ci * 0.3 + b * 0.05
+        });
+      }
+    });
+
+    stems.push({ p0, p1, p2, p3, delay, leaves, berries });
+  }
+
+  // ışıltılar
+  sparks = Array.from({ length: 45 }, () => {
+    const a = r() * Math.PI * 2, d = S * (0.15 + r() * 0.35);
+    return {
+      x: base.x + Math.cos(a) * d,
+      y: base.y - S * 0.18 + Math.sin(a) * d * 0.8,
+      s: S * (0.006 + r() * 0.01),
+      ph: r() * 6.28,
+      sp: 1.5 + r() * 3
+    };
+  });
+
+  // kar
+  snow = Array.from({ length: 90 }, () => ({
+    x: r() * W, y: r() * H, v: 15 + r() * 35, s: 0.6 + r() * 1.8, ph: r() * 6.28
+  }));
+}
+
+function drawStem(s, p) {
+  if (p <= 0) return;
+  ctx.beginPath();
+  const steps = 30;
+  for (let i = 0; i <= steps; i++) {
+    const q = bez(s.p0, s.p1, s.p2, s.p3, (i / steps) * p);
+    i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y);
+  }
+  ctx.strokeStyle = '#3d5a24';
+  ctx.lineWidth = S * 0.005;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+}
+
+function drawLeaf(l, k) {
+  if (k <= 0) return;
+  const L = l.size * 1.9 * k, w = l.size * 0.6 * k;
+  ctx.save();
+  ctx.translate(l.pt.x, l.pt.y);
+  ctx.rotate(l.a);
+  const g = ctx.createLinearGradient(0, -w, 0, w);
+  g.addColorStop(0, l.pal[1]);
+  g.addColorStop(1, l.pal[0]);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.bezierCurveTo(L*0.3, -w, L*0.75, -w*0.8, L, 0);
+  ctx.bezierCurveTo(L*0.75, w*0.8, L*0.3, w, 0, 0);
+  ctx.fillStyle = g;
+  ctx.fill();
+  // orta damar
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(L * 0.92, 0);
+  ctx.strokeStyle = 'rgba(180,230,160,0.35)';
+  ctx.lineWidth = Math.max(0.6, S * 0.0015);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawBerry(b, k) {
+  if (k <= 0) return;
+  const r = b.r * k;
+  ctx.save();
+  ctx.shadowColor = 'rgba(255,40,60,0.55)';
+  ctx.shadowBlur = r * 2;
+  const g = ctx.createRadialGradient(b.x - r*0.35, b.y - r*0.35, r*0.1, b.x, b.y, r);
+  g.addColorStop(0, '#ff8a8a');
+  g.addColorStop(0.45, b.col);
+  g.addColorStop(1, '#5a0010');
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, r, 0, Math.PI * 2);
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.restore();
+  // parlama noktası
+  ctx.beginPath();
+  ctx.arc(b.x - r*0.35, b.y - r*0.38, r * 0.22, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.fill();
+}
+
+// altın kurdele
+function drawBow(k) {
+  if (k <= 0) return;
+  const s = S * 0.07 * k;
+  ctx.save();
+  ctx.translate(base.x, base.y);
+  const g = ctx.createLinearGradient(-s*2, -s, s*2, s);
+  g.addColorStop(0, palettes.gold[2]);
+  g.addColorStop(0.35, palettes.gold[0]);
+  g.addColorStop(0.6, palettes.gold[1]);
+  g.addColorStop(1, palettes.gold[3]);
+  ctx.fillStyle = g;
+  ctx.strokeStyle = 'rgba(120,70,10,0.5)';
+  ctx.lineWidth = s * 0.05;
+  ctx.shadowColor = 'rgba(255,200,90,0.45)';
+  ctx.shadowBlur = s * 0.6;
+
+  // kuyruklar
+  [-1, 1].forEach(d => {
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(d*s*0.5, s*1.1, d*s*0.95, s*2.2);
+    ctx.lineTo(d*s*0.62, s*1.95);
+    ctx.lineTo(d*s*0.45, s*2.3);
+    ctx.quadraticCurveTo(d*s*0.15, s*1.1, 0, 0);
+    ctx.fill();
+    ctx.stroke();
+  });
+
+  // fiyonk halkaları
+  [-1, 1].forEach(d => {
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(d*s*0.6, -s*1.1, d*s*1.9, -s*0.9, d*s*1.6, 0);
+    ctx.bezierCurveTo(d*s*1.4, s*0.7, d*s*0.5, s*0.4, 0, 0);
+    ctx.fill();
+    ctx.stroke();
+  });
+
+  // düğüm
+  ctx.beginPath();
+  ctx.ellipse(0, 0, s*0.32, s*0.38, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+// dört köşeli yıldız
+function drawSpark(x, y, s, a) {
+  if (a <= 0) return;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.globalAlpha = a;
+  ctx.beginPath();
+  ctx.moveTo(0, -s);
+  ctx.quadraticCurveTo(0, 0, s, 0);
+  ctx.quadraticCurveTo(0, 0, 0, s);
+  ctx.quadraticCurveTo(0, 0, -s, 0);
+  ctx.quadraticCurveTo(0, 0, 0, -s);
+  ctx.fillStyle = '#fff3a0';
+  ctx.shadowColor = '#ffd36e';
+  ctx.shadowBlur = s * 2;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawText(t) {
+  const a = easeOut(clamp((t - 4.2) / 1.2));
+  if (a <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.textAlign = 'center';
+  const y = base.y + S * 0.25 + (1 - a) * S * 0.03;
+  const g = ctx.createLinearGradient(W/2 - S*0.3, 0, W/2 + S*0.3, 0);
+  g.addColorStop(0, palettes.gold[2]);
+  g.addColorStop(0.5, palettes.gold[0]);
+  g.addColorStop(1, palettes.gold[2]);
+  ctx.fillStyle = g;
+  ctx.shadowColor = 'rgba(255,200,90,0.5)';
+  ctx.shadowBlur = S * 0.02;
+  ctx.font = `italic 600 ${S * 0.075}px Georgia, 'Times New Roman', serif`;
+  ctx.fillText('Mutlu Yıllar', W / 2, y);
+  ctx.font = `300 ${S * 0.045}px Georgia, serif`;
+  ctx.fillText('2 0 2 7', W / 2, y + S * 0.065);
+  ctx.restore();
+}
+
+function frame(now) {
+  const t = (now - start) / 1000;
+
+  // arka plan
+  const bg = ctx.createRadialGradient(base.x, base.y - S*0.15, 0, base.x, base.y, Math.max(W, H) * 0.8);
+  bg.addColorStop(0, '#2a0d16');
+  bg.addColorStop(1, '#0b0a12');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // kar
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  snow.forEach(f => {
+    const y = (f.y + t * f.v) % (H + 10);
+    const x = f.x + Math.sin(t * 0.8 + f.ph) * 8;
+    ctx.beginPath();
+    ctx.arc(x, y, f.s, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // dallar uzar
+  stems.forEach(s => drawStem(s, easeOut(clamp((t - s.delay) / 1.3))));
+  // yapraklar açılır
+  stems.forEach(s => s.leaves.forEach(l =>
+    drawLeaf(l, pop(clamp((t - s.delay - 0.3 - l.f * 0.9) / 0.5)))
+  ));
+  // kurdele bağlanır
+  drawBow(pop(clamp((t - 3.0) / 0.7)));
+  // taneler patlar
+  stems.forEach(s => s.berries.forEach(b =>
+    drawBerry(b, pop(clamp((t - b.t0) / 0.45)))
+  ));
+
+  // ışıltı
+  const sa = clamp((t - 2.6) / 1);
+  sparks.forEach(p => drawSpark(p.x, p.y, p.s, sa * (0.5 + 0.5 * Math.sin(t * p.sp + p.ph))));
+
+  drawText(t);
+  requestAnimationFrame(frame);
+}
+
+window.addEventListener('resize', resize);
+cv.addEventListener('pointerdown', () => { start = performance.now(); });
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
